@@ -91,6 +91,77 @@ router.post('/login', asyncHandler(async (req, res) => {
   });
 }));
 
+// POST /api/auth/forgot-password
+router.post('/forgot-password', asyncHandler(async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+
+  if (!email) {
+    return res.status(400).json({ error: 'Informe seu e-mail.' });
+  }
+
+  const frontendUrl = (
+    process.env.FRONTEND_URL ||
+    'https://rivals-arena-rivals-arena-completo-two.vercel.app'
+  ).replace(/\/$/, '');
+
+  const { error } = await createAuthClient().auth.resetPasswordForEmail(email, {
+    redirectTo: `${frontendUrl}/redefinir-senha.html`
+  });
+
+  if (error) {
+    console.error('Erro ao solicitar recuperação:', error.message);
+    return res.status(400).json({
+      error: 'Não foi possível enviar o e-mail de recuperação. Tente novamente.'
+    });
+  }
+
+  res.json({
+    message: 'Se esse e-mail estiver cadastrado, você receberá um link para redefinir sua senha.'
+  });
+}));
+
+// POST /api/auth/reset-password
+router.post('/reset-password', asyncHandler(async (req, res) => {
+  const accessToken = String(req.body.access_token || '');
+  const password = String(req.body.password || '');
+
+  if (!accessToken || !password) {
+    return res.status(400).json({
+      error: 'Link de recuperação inválido ou incompleto.'
+    });
+  }
+
+  if (password.length < 6) {
+    return res.status(400).json({
+      error: 'A nova senha deve ter no mínimo 6 caracteres.'
+    });
+  }
+
+  // Confere se o token recebido pertence a um usuário válido.
+  const { data, error } = await createAuthClient().auth.getUser(accessToken);
+
+  if (error || !data?.user) {
+    return res.status(401).json({
+      error: 'O link de recuperação expirou ou é inválido. Solicite outro.'
+    });
+  }
+
+  // Atualiza a senha somente do usuário identificado pelo token.
+  const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(
+    data.user.id,
+    { password }
+  );
+
+  if (updateError) {
+    console.error('Erro ao redefinir senha:', updateError.message);
+    return res.status(400).json({
+      error: 'Não foi possível atualizar sua senha. Tente novamente.'
+    });
+  }
+
+  res.json({ message: 'Senha atualizada com sucesso!' });
+}));
+
 // GET /api/auth/me
 router.get('/me', requireAuth, asyncHandler(async (req, res) => {
   const perfil = await getPerfil(req.user.id);
