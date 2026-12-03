@@ -3,6 +3,7 @@ const router = express.Router();
 const { supabase, supabaseAdmin, createAuthClient } = require('../config/supabase');
 const requireAuth = require('../middlewares/authMiddleware');
 const asyncHandler = require('../utils/asyncHandler');
+const { getPerfil } = require('../utils/perfil');
 
 const NICK_REGEX = /^[\p{L}\p{N}_.-]{3,30}$/u;
 
@@ -78,22 +79,24 @@ router.post('/login', asyncHandler(async (req, res) => {
     return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
   }
 
-  const { data: profile } = await supabase.from('usuarios').select('*').eq('id', data.user.id).maybeSingle();
-  if (!profile) {
+  const perfil = await getPerfil(data.user.id);
+  if (!perfil) {
     return res.status(403).json({ error: 'Esse usuário não tem perfil na arena. Crie sua conta pela página de cadastro.' });
   }
 
   res.json({
     message: 'Login realizado!',
     session: { access_token: data.session.access_token, refresh_token: data.session.refresh_token, expires_at: data.session.expires_at },
-    profile
+    profile: (({ times, ...resto }) => resto)(perfil)
   });
 }));
 
 // GET /api/auth/me
 router.get('/me', requireAuth, asyncHandler(async (req, res) => {
-  const { data: profile } = await supabase.from('usuarios').select('*').eq('id', req.user.id).maybeSingle();
-  res.json({ profile });
+  const perfil = await getPerfil(req.user.id);
+  if (!perfil) return res.status(404).json({ error: 'Perfil não encontrado.' });
+  const { times, ...profile } = perfil;
+  res.json({ profile, team: times || null });
 }));
 
 module.exports = router;

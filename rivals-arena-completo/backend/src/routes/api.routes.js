@@ -3,6 +3,9 @@ const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const requireAuth = require('../middlewares/authMiddleware');
 const asyncHandler = require('../utils/asyncHandler');
+const optionalAuth = require('../middlewares/optionalAuth');
+const { getPerfil } = require('../utils/perfil');
+const { criarTime } = require('../utils/times');
 const f = require('../utils/format');
 
 // Embeds do PostgREST: como "partidas" tem DUAS ligações com "times" (A e B),
@@ -87,23 +90,11 @@ router.post('/championships/:id/register', requireAuth, asyncHandler(async (req,
       return res.status(400).json({ error: 'Você ainda não tem equipe. Informe um nome de equipe (3 a 40 caracteres).' });
     }
 
-    const base = nome.normalize('NFD').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3).padEnd(3, 'X');
-    let criado = null;
-    for (let i = 0; i < 10 && !criado; i++) {
-      const tag = i === 0 ? base : base + i;
-      const { data, error } = await supabaseAdmin
-        .from('times').insert([{ nome, tag, jogo: camp.jogo }]).select('id, nome, jogo').single();
-      if (!error) { criado = data; break; }
-      if (error.code === '23505' && error.message.includes('times_nome_key')) {
-        return res.status(409).json({ error: 'Já existe uma equipe com esse nome.' });
-      }
-      if (error.code !== '23505') return res.status(400).json({ error: error.message });
-      // tag repetida: tenta a próxima variação
-    }
-    if (!criado) return res.status(400).json({ error: 'Não foi possível gerar uma tag para a equipe.' });
+    const r = await criarTime({ nome, jogo: camp.jogo });
+    if (r.erro) return res.status(r.status).json({ error: r.erro });
 
-    await supabaseAdmin.from('usuarios').update({ time_id: criado.id }).eq('id', perfil.id);
-    time = criado;
+    await supabaseAdmin.from('usuarios').update({ time_id: r.time.id }).eq('id', perfil.id);
+    time = r.time;
   }
 
   const { error } = await supabaseAdmin
@@ -194,21 +185,31 @@ router.get('/matches', asyncHandler(async (req, res) => {
 }));
 
 // --- COMUNIDADE ---
-router.get('/posts', asyncHandler(async (req, res) => {
+router.get('/posts', optionalAuth, asyncHandler(async (req, res) => {
   const { data, error } = await supabase
     .from('publicacoes')
-    .select('id, texto, categoria, created_at, usuarios(nick)')
+    .select('id, texto, categoria, created_at, usuario_id, usuarios(nick)')
     .order('created_at', { ascending: false })
     .limit(50);
   if (error) return res.status(500).json({ error: error.message });
 
-  res.json(data.map(p => ({
-    id: p.id,
-    user: p.usuarios?.nick || 'Jogador',
-    tag: f.CATEGORIA_PARA_ROTULO[p.categoria] || 'Discussão',
-    time: f.rotuloPostagem(p.created_at),
-    text: p.texto
-  })));
+  // Se quem pede está logado, marca as publicações que ele pode editar/apagar
+  // (as próprias; admin pode todas). O id do autor nunca vai para o navegador.
+  let perfil = null;
+  try { perfil = req.user ? await getPerfil(req.user.id) : null; } catch (err) { /* segue como visitante */ }
+
+  res.json(data.map(p => {
+    const mine = !!req.user && p.usuario_id === req.user.id;
+    return {
+      id: p.id,
+      user: p.usuarios?.nick || 'Jogador',
+      tag: f.CATEGORIA_PARA_ROTULO[p.categoria] || 'Discussão',
+      time: f.rotuloPostagem(p.created_at),
+      text: p.texto,
+      mine,
+      canEdit: mine || !!perfil?.admin
+    };
+  }));
 }));
 
 // Correção: antes qualquer pessoa (sem login) podia postar usando o nick de outra.

@@ -55,6 +55,7 @@ CREATE TABLE public.usuarios (
   id         UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   nick       VARCHAR(30) NOT NULL UNIQUE,
   jogo       VARCHAR(40) NOT NULL DEFAULT 'Valorant' REFERENCES public.jogos(nome) ON UPDATE CASCADE,
+  admin      BOOLEAN NOT NULL DEFAULT false,  -- administradores acessam o painel do site
   pontos     INT NOT NULL DEFAULT 0,
   vitorias   INT NOT NULL DEFAULT 0,
   derrotas   INT NOT NULL DEFAULT 0,

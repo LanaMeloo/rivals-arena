@@ -7,6 +7,31 @@ const API_URL = (location.protocol === 'file:' || ['5500', '5501', '5173'].inclu
 // Proteção contra XSS: tudo que vem do banco (nick, nome de time, posts...) é escapado
 // antes de entrar na tela, já que o site monta o HTML com innerHTML.
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const unesc = (v) => String(v ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+// Chamada à API com o login do usuário. Devolve o JSON ou lança um Error com a mensagem
+// amigável. Se o login expirou (401), limpa a sessão guardada.
+async function api(method, path, body) {
+  const session = getSession();
+  const headers = { 'Content-Type': 'application/json' };
+  if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
+  let res;
+  try {
+    res = await fetch(`${API_URL}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new Error('Não foi possível falar com o servidor. O backend está rodando?');
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* resposta sem corpo */ }
+  if (!res.ok) {
+    if (res.status === 401) localStorage.removeItem('ra_session');
+    const err = new Error(data?.error || 'Algo deu errado. Tente de novo.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 const escDeep = (v) => Array.isArray(v) ? v.map(escDeep)
   : (v && typeof v === 'object') ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, escDeep(x)]))
   : typeof v === 'string' ? esc(v) : v;
@@ -32,19 +57,32 @@ function getSession() {
 }
 
 async function syncBackendData() {
+  const session = getSession();
+  const authHeaders = session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {};
   try {
-    const [cRes, tRes, pRes, mRes, postRes] = await Promise.all([
+    const [cRes, tRes, pRes, mRes, postRes, meRes] = await Promise.all([
       fetch(`${API_URL}/championships`),
       fetch(`${API_URL}/teams`),
       fetch(`${API_URL}/players`),
       fetch(`${API_URL}/matches`),
-      fetch(`${API_URL}/posts`)
+      fetch(`${API_URL}/posts`, { headers: authHeaders }),
+      session?.access_token ? fetch(`${API_URL}/auth/me`, { headers: authHeaders }) : Promise.resolve(null)
     ]);
     if (cRes.ok) stateChampionships = escDeep(await cRes.json());
     if (tRes.ok) stateTeams = escDeep(await tRes.json());
     if (pRes.ok) statePlayers = escDeep(await pRes.json());
     if (mRes.ok) stateMatches = escDeep(await mRes.json());
     if (postRes.ok) statePosts = escDeep(await postRes.json());
+
+    // Mantém o perfil guardado em dia (nick, equipe e permissão de admin podem mudar)
+    if (meRes) {
+      if (meRes.ok) {
+        const me = await meRes.json();
+        localStorage.setItem('ra_session', JSON.stringify({ ...session, profile: me.profile, team: me.team }));
+      } else if (meRes.status === 401) {
+        localStorage.removeItem('ra_session');
+      }
+    }
   } catch (err) {
     console.warn('Backend offline: usando os dados de demonstração do arquivo js/data.js. Rode "npm run dev" na pasta backend.');
   }
@@ -63,11 +101,14 @@ const links = [
 function nav(){
  const active = page==="championship-detail"?"championships":page==="team-detail"?"teams":page;
  const session = getSession();
+ const menu = session?.profile?.admin
+   ? [...links.slice(0, -1), ["admin.html", "⚙", "Painel admin", "admin"], links[links.length - 1]]
+   : links;
  const authButtons = session?.profile
-   ? `<span class="tiny" style="color:var(--lime);font-weight:700">● ${esc(session.profile.nick)}</span><button class="btn btn-outline" id="logoutBtn">Sair</button>`
+   ? `<a class="tiny" href="perfil.html" title="Meu perfil" style="color:var(--lime);font-weight:700">● ${esc(session.profile.nick)}</a><button class="btn btn-outline" id="logoutBtn">Sair</button>`
    : `<a class="btn btn-outline" href="login.html">Entrar</a><a class="btn btn-primary" href="cadastro.html">Cadastrar</a>`;
 
- return `<aside class="sidebar" id="sidebar"><a class="brand" href="index.html"><img src="assets/logos/logo2-ra.png" alt="Rivals Arena" onerror="this.style.display='none';this.parentNode.insertAdjacentHTML('beforeend','<span class=brand-fallback>RIVALS<br>ARENA</span>')"></a><div class="nav-label">MENU PRINCIPAL</div><nav class="nav">${links.map(([url,ico,label,key])=>`<a class="${active===key?'active':''}" href="${url}"><span class="nav-icon">${ico}</span>${label}</a>`).join("")}</nav><div class="side-promo"><strong>ENTRE NA ARENA.</strong><p>Encontre sua equipe, dispute campeonatos e conquiste seu lugar.</p><a class="btn btn-primary" href="cadastro.html">Criar meu perfil ↗</a></div></aside>
+ return `<aside class="sidebar" id="sidebar"><a class="brand" href="index.html"><img src="assets/logos/logo2-ra.png" alt="Rivals Arena" onerror="this.style.display='none';this.parentNode.insertAdjacentHTML('beforeend','<span class=brand-fallback>RIVALS<br>ARENA</span>')"></a><div class="nav-label">MENU PRINCIPAL</div><nav class="nav">${menu.map(([url,ico,label,key])=>`<a class="${active===key?'active':''}" href="${url}"><span class="nav-icon">${ico}</span>${label}</a>`).join("")}</nav><div class="side-promo"><strong>ENTRE NA ARENA.</strong><p>Encontre sua equipe, dispute campeonatos e conquiste seu lugar.</p><a class="btn btn-primary" href="cadastro.html">Criar meu perfil ↗</a></div></aside>
  <main class="main"><header class="topbar"><button class="mobile-toggle" id="menuToggle" aria-label="Abrir menu">☰</button><div class="top-actions"><input class="search-top" id="globalSearch" placeholder="Buscar na arena..." aria-label="Buscar na arena">${authButtons}</div></header><div class="content" id="content"></div><footer class="footer"><span>© 2026 RIVALS ARENA · FEITO PARA QUEM JOGA.</span></footer></main>`;
 }
 
@@ -91,7 +132,12 @@ function home(){
  ${live ? `<div class="live-strip"><div><span class="live-dot"></span><b>PARTIDA EM ANDAMENTO</b><div class="tiny muted" style="margin:7px 0 0 17px">${live.event} · ${live.game}</div></div><strong style="color:var(--orange)">${live.a}　${live.score}　${live.b}</strong><a class="btn btn-dark" href="partidas.html">Acompanhar partidas →</a></div>` : ''}`;
 }
 
-function postHTML(p){return `<div class="community-post"><div class="avatar small">${p.user[0]}</div><div><strong>${p.user}</strong><span class="tag">• ${p.tag}</span><div class="tiny muted">${p.time}</div><p>${p.text}</p></div></div>`}
+function postHTML(p, actions = false){
+ const botoes = actions && p.canEdit
+   ? `<div class="post-actions"><button class="link-btn" data-edit="${p.id}">Editar</button><button class="link-btn danger" data-del="${p.id}">Apagar</button></div>`
+   : '';
+ return `<div class="community-post" data-post="${p.id}"><div class="avatar small">${p.user[0]}</div><div class="post-body"><strong>${p.user}</strong><span class="tag">• ${p.tag}</span><div class="tiny muted">${p.time}</div><p>${p.text}</p>${botoes}</div></div>`;
+}
 
 function championshipsPage(){
  const content = $("#content");
@@ -102,35 +148,50 @@ function championshipsPage(){
  if (initialQ) filter();
 }
 
-function championshipDetail(){
+function championshipDetail(flash = ''){
  const content = $("#content");
  const c=stateChampionships.find(x=>x.id===Number(new URLSearchParams(location.search).get("id")))||stateChampionships[0];
  if(!c){content.innerHTML='<a class="btn btn-dark" href="campeonatos.html">← Voltar aos campeonatos</a><div class="empty">Campeonato não encontrado.</div>';return;}
- content.innerHTML=`<a class="btn btn-dark" href="campeonatos.html">← Voltar aos campeonatos</a><div class="profile-hero section">${gameArt(c.game)}<div><div class="eyebrow">${c.game} · TEMPORADA 2026</div><h2>${c.name}</h2><p>${c.description}</p><span class="status">${c.status}</span></div></div><div class="detail-grid"><section class="panel"><div class="panel-head"><h2>Chaveamento</h2><span class="muted tiny">Etapas do torneio</span></div><div class="bracket">${c.rounds.map((r,i)=>`<div class="round"><h4>${["Quartas / grupos","Semifinal","Final"][i]}</h4>${r.map(x=>`<div class="bracket-match">${x}</div>`).join("")}</div>`).join("")}</div><div class="section"><h2 class="section-title">Equipes inscritas</h2>${c.teams.map((t,i)=>`<div class="match-row"><div class="crest">${t.slice(0,3).toUpperCase()}</div><div class="match-title">${t}</div><span class="tiny muted">Equipe ${String(i+1).padStart(2,"0")}</span></div>`).join("")}</div></section><aside class="panel"><h2 class="section-title">Informações</h2><div class="item-stats">🏆 Premiação: <b>${c.prize}</b></div><div class="item-stats">♟ Vagas: <b>${c.slots}</b></div><div class="item-stats">◷ Início: <b>${c.date}</b></div><div class="item-stats">🎮 Jogo: <b>${c.game}</b></div><div class="field" style="margin-top:14px"><label>Nome da equipe <span class="tiny muted">(só se você ainda não tiver uma)</span></label><input id="teamNameInput" placeholder="Ex: Rivals Squad"></div><button class="btn btn-primary" id="joinEvent">Solicitar inscrição ↗</button><div id="joinNotice"></div></aside></div>`;
- $("#joinEvent").onclick = async () => {
-   const session = getSession();
-   const teamName = $("#teamNameInput").value.trim();
-   if (!session?.access_token) {
-     $("#joinNotice").innerHTML = '<div class="notice">Faça login primeiro para inscrever sua equipe. <a href="login.html" style="color:var(--lime)">Entrar</a></div>';
-     return;
-   }
+ const session = getSession();
+ const myTeam = session?.team || null;
+ const inscrita = !!myTeam && c.teams.includes(esc(myTeam.nome));
+ const aberto = c.status === 'Inscrições abertas';
+ let joinBlock;
+ if (!session?.profile) {
+   joinBlock = '<div class="notice">Faça login primeiro para inscrever sua equipe. <a href="login.html" style="color:var(--lime)">Entrar</a></div>';
+ } else if (inscrita) {
+   joinBlock = `<div class="notice">Sua equipe, <b>${esc(myTeam.nome)}</b>, está inscrita neste campeonato.</div>${aberto ? '<button class="btn btn-dark" id="cancelEvent">Cancelar inscrição</button>' : ''}`;
+ } else if (!aberto) {
+   joinBlock = '<div class="notice">As inscrições deste campeonato não estão abertas.</div>';
+ } else if (myTeam) {
+   joinBlock = `<p class="muted tiny" style="margin:14px 0 10px">Você vai inscrever a equipe <b>${esc(myTeam.nome)}</b>.</p><button class="btn btn-primary" id="joinEvent">Solicitar inscrição ↗</button>`;
+ } else {
+   joinBlock = '<div class="field" style="margin-top:14px"><label>Nome da equipe <span class="tiny muted">(você ainda não tem uma, vamos criar)</span></label><input id="teamNameInput" placeholder="Ex: Rivals Squad" maxlength="40"></div><button class="btn btn-primary" id="joinEvent">Solicitar inscrição ↗</button>';
+ }
+ content.innerHTML=`<a class="btn btn-dark" href="campeonatos.html">← Voltar aos campeonatos</a><div class="profile-hero section">${gameArt(c.game)}<div><div class="eyebrow">${c.game} · TEMPORADA 2026</div><h2>${c.name}</h2><p>${c.description}</p><span class="status">${c.status}</span></div></div><div class="detail-grid"><section class="panel"><div class="panel-head"><h2>Chaveamento</h2><span class="muted tiny">Etapas do torneio</span></div><div class="bracket">${c.rounds.map((r,i)=>`<div class="round"><h4>${["Quartas / grupos","Semifinal","Final"][i]}</h4>${r.map(x=>`<div class="bracket-match">${x}</div>`).join("")}</div>`).join("")}</div><div class="section"><h2 class="section-title">Equipes inscritas</h2>${c.teams.map((t,i)=>`<div class="match-row"><div class="crest">${t.slice(0,3).toUpperCase()}</div><div class="match-title">${t}</div><span class="tiny muted">Equipe ${String(i+1).padStart(2,"0")}</span></div>`).join("")}</div></section><aside class="panel"><h2 class="section-title">Informações</h2><div class="item-stats">🏆 Premiação: <b>${c.prize}</b></div><div class="item-stats">♟ Vagas: <b>${c.slots}</b></div><div class="item-stats">◷ Início: <b>${c.date}</b></div><div class="item-stats">🎮 Jogo: <b>${c.game}</b></div>${joinBlock}<div id="joinNotice">${flash ? `<div class="notice">${esc(flash)}</div>` : ''}</div></aside></div>`;
+ const aviso = (msg) => { $("#joinNotice").innerHTML = `<div class="notice">${esc(msg)}</div>`; };
+ const depois = async (msg) => { await syncBackendData(); championshipDetail(msg); };
+
+ const join = $("#joinEvent");
+ if (join) join.onclick = async () => {
+   join.disabled = true;
    try {
-     const res = await fetch(`${API_URL}/championships/${c.id}/register`, {
-       method: 'POST',
-       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-       body: JSON.stringify({ team_name: teamName })
-     });
-     const data = await res.json();
-     if (!res.ok) {
-       if (res.status === 401) localStorage.removeItem('ra_session');
-       throw new Error(data.error);
-     }
-     $("#joinNotice").innerHTML = `<div class="notice">${esc(data.message)}</div>`;
-   } catch (err) {
-     $("#joinNotice").innerHTML = `<div class="notice">${esc(err.message === 'Failed to fetch' ? 'Não foi possível falar com o servidor. O backend está rodando?' : err.message)}</div>`;
-   }
+     const nome = $("#teamNameInput")?.value.trim() || '';
+     const data = await api('POST', `/championships/${c.id}/register`, { team_name: nome });
+     await depois(data.message);
+   } catch (err) { join.disabled = false; aviso(err.message); }
+ };
+
+ const cancel = $("#cancelEvent");
+ if (cancel) cancel.onclick = async () => {
+   if (!confirm('Cancelar a inscrição da sua equipe neste campeonato?')) return;
+   try {
+     const data = await api('DELETE', `/championships/${c.id}/register`);
+     await depois(data.message);
+   } catch (err) { aviso(err.message); }
  };
 }
+
 
 function teamsPage(){
  const content = $("#content");
@@ -139,11 +200,38 @@ function teamsPage(){
  $("#filterSearch").oninput=filter;$("#filterGame").onchange=filter;
 }
 
-function teamDetail(){
+function teamDetail(flash = ''){
  const content = $("#content");
  const t=stateTeams.find(x=>x.id===Number(new URLSearchParams(location.search).get("id")))||stateTeams[0];
  if(!t){content.innerHTML='<a class="btn btn-dark" href="times.html">← Voltar aos times</a><div class="empty">Equipe não encontrada.</div>';return;}
- content.innerHTML=`<a class="btn btn-dark" href="times.html">← Voltar aos times</a><div class="profile-hero section"><div class="profile-mark">${t.tag}</div><div><div class="eyebrow">PERFIL DA EQUIPE · ${t.game}</div><h2>${t.name}</h2><p>${t.desc}</p></div></div><div class="grid home-lower section"><section class="panel"><h2 class="section-title">Desempenho</h2><div class="item-stats">▥ <b>${t.points} pontos</b></div><div class="item-stats">✓ <b>${t.wins} vitórias</b></div><div class="item-stats">× <b>${t.losses} derrotas</b></div><div class="item-stats">♟ <b>${t.members} integrantes</b></div></section><section class="panel"><h2 class="section-title">Integrantes</h2>${t.players.map((p,i)=>`<div class="match-row"><div class="avatar small">${p[0]}</div><div class="match-title">${p}</div><span class="tiny muted">Jogador</span></div>`).join("")}</section><section class="panel"><h2 class="section-title">Próximo objetivo</h2><p class="muted">A equipe está se preparando para as próximas competições da temporada.</p><a class="btn btn-primary" href="campeonatos.html">Ver campeonatos →</a></section></div>`;
+ const session = getSession();
+ const meuTime = session?.team || null;
+ let acao = '';
+ if (!session?.profile) {
+   acao = '<p class="muted tiny">Quer jogar com esta equipe? <a href="login.html" style="color:var(--lime)">Entre na sua conta</a>.</p>';
+ } else if (meuTime && meuTime.id === t.id) {
+   acao = '<p class="muted tiny">Você faz parte desta equipe.</p><a class="btn btn-dark" href="perfil.html">Gerenciar minha equipe</a>';
+ } else if (meuTime) {
+   acao = '<p class="muted tiny">Você já está em outra equipe. Para entrar aqui, saia dela primeiro, no seu perfil.</p>';
+ } else if (session.profile.jogo === unesc(t.game)) {
+   acao = '<p class="muted tiny">Seu jogo principal é o mesmo desta equipe. Quer entrar?</p><button class="btn btn-primary" id="joinTeam">Entrar nesta equipe</button>';
+ } else {
+   acao = `<p class="muted tiny">Esta equipe joga ${t.game}, e o seu jogo principal é outro.</p>`;
+ }
+ content.innerHTML=`<a class="btn btn-dark" href="times.html">← Voltar aos times</a><div class="profile-hero section"><div class="profile-mark">${t.tag}</div><div><div class="eyebrow">PERFIL DA EQUIPE · ${t.game}</div><h2>${t.name}</h2><p>${t.desc}</p></div></div><div class="grid home-lower section"><section class="panel"><h2 class="section-title">Desempenho</h2><div class="item-stats">▥ <b>${t.points} pontos</b></div><div class="item-stats">✓ <b>${t.wins} vitórias</b></div><div class="item-stats">× <b>${t.losses} derrotas</b></div><div class="item-stats">♟ <b>${t.members} integrantes</b></div></section><section class="panel"><h2 class="section-title">Integrantes</h2>${t.players.map((p,i)=>`<div class="match-row"><div class="avatar small">${p[0]}</div><div class="match-title">${p}</div><span class="tiny muted">Jogador</span></div>`).join("")}</section><section class="panel"><h2 class="section-title">Próximo objetivo</h2><p class="muted">A equipe está se preparando para as próximas competições da temporada.</p><a class="btn btn-primary" href="campeonatos.html">Ver campeonatos →</a></section><section class="panel"><h2 class="section-title">Faça parte</h2>${acao}<div id="teamNotice">${flash ? `<div class="notice">${esc(flash)}</div>` : ''}</div></section></div>`;
+
+ const join = $("#joinTeam");
+ if (join) join.onclick = async () => {
+   join.disabled = true;
+   try {
+     const data = await api('POST', `/teams/${t.id}/join`);
+     await syncBackendData();
+     teamDetail(data.message);
+   } catch (err) {
+     join.disabled = false;
+     $("#teamNotice").innerHTML = `<div class="notice">${esc(err.message)}</div>`;
+   }
+ };
 }
 
 function playersPage(){
@@ -160,33 +248,62 @@ function matchesPage(){
  $("#matchState").onchange=render;$("#matchGame").onchange=render;render();
 }
 
-function communityPage(){
+function communityPage(flash = ''){
  const content = $("#content");
  const session = getSession();
  const logged = !!(session?.access_token && session?.profile);
  const formHTML = logged
    ? `<p class="tiny muted">Publicando como <b style="color:var(--lime)">${esc(session.profile.nick)}</b></p><form id="postForm"><div class="field"><label>Categoria</label><select name="tag"><option>Discussão</option><option>Procura time</option><option>Dicas</option><option>Clipes</option></select></div><div class="field"><label>Mensagem</label><textarea name="text" required maxlength="280" placeholder="Compartilhe com a comunidade..."></textarea></div><button class="btn btn-primary">Publicar no feed</button><div id="postNotice"></div></form>`
    : `<div class="notice">Entre na sua conta para publicar no feed. <a href="login.html" style="color:var(--lime)">Entrar</a> · <a href="cadastro.html" style="color:var(--lime)">Cadastrar</a></div>`;
- content.innerHTML=head("A ARENA É DE TODOS","COMUNIDADE","Compartilhe ideias, encontre jogadores e converse sobre seus jogos favoritos.")+`<div class="detail-grid"><section class="panel"><div class="panel-head"><h2>Publicações recentes</h2><span class="muted tiny">Feed da comunidade</span></div><div id="feed">${statePosts.map(postHTML).join("")}</div></section><aside class="panel"><h2 class="section-title">Criar publicação</h2>${formHTML}</aside></div>`;
+ content.innerHTML=head("A ARENA É DE TODOS","COMUNIDADE","Compartilhe ideias, encontre jogadores e converse sobre seus jogos favoritos.")+`<div class="detail-grid"><section class="panel"><div class="panel-head"><h2>Publicações recentes</h2><span class="muted tiny">Feed da comunidade</span></div><div id="feedNotice">${flash ? `<div class="notice">${esc(flash)}</div>` : ''}</div><div id="feed">${statePosts.map(p=>postHTML(p,true)).join("")}</div></section><aside class="panel"><h2 class="section-title">Criar publicação</h2>${formHTML}</aside></div>`;
+
+ const aviso = (msg) => { $("#feedNotice").innerHTML = `<div class="notice">${esc(msg)}</div>`; };
+ const recarregar = async (msg) => {
+   statePosts = escDeep(await api('GET', '/posts'));
+   communityPage(msg);
+ };
+
+ // Editar e apagar (as próprias publicações; admin pode todas)
+ $("#feed").onclick = async (e) => {
+   const btn = e.target.closest('button');
+   if (!btn) return;
+
+   if (btn.dataset.del) {
+     if (!confirm('Apagar esta publicação?')) return;
+     try { await api('DELETE', `/posts/${btn.dataset.del}`); await recarregar('Publicação apagada.'); }
+     catch (err) { aviso(err.message); }
+     return;
+   }
+
+   if (btn.dataset.edit) {
+     const id = Number(btn.dataset.edit);
+     const post = statePosts.find(p => p.id === id);
+     const box = btn.closest('.post-body');
+     box.querySelector('.post-actions').remove();
+     box.querySelector('p').outerHTML = `<textarea class="edit-area" maxlength="280">${post.text}</textarea><div class="post-actions"><button class="btn btn-primary btn-sm" data-save="${id}">Salvar</button><button class="btn btn-dark btn-sm" data-cancel="1">Cancelar</button></div>`;
+     return;
+   }
+
+   if (btn.dataset.cancel) { communityPage(); return; }
+
+   if (btn.dataset.save) {
+     const id = Number(btn.dataset.save);
+     const post = statePosts.find(p => p.id === id);
+     const texto = btn.closest('.post-body').querySelector('.edit-area').value;
+     try { await api('PUT', `/posts/${id}`, { text: texto, tag: unesc(post.tag) }); await recarregar('Publicação atualizada.'); }
+     catch (err) { aviso(err.message); }
+   }
+ };
+
  if (!logged) return;
  $("#postForm").onsubmit = async e => {
    e.preventDefault();
    const f = new FormData(e.target);
    try {
-     const res = await fetch(`${API_URL}/posts`, {
-       method: 'POST',
-       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-       body: JSON.stringify({ tag: f.get("tag"), text: f.get("text") })
-     });
-     const created = await res.json();
-     if (!res.ok) {
-       if (res.status === 401) localStorage.removeItem('ra_session');
-       throw new Error(created.error);
-     }
-     statePosts.unshift(escDeep(created));
-     communityPage();
+     await api('POST', '/posts', { tag: f.get("tag"), text: f.get("text") });
+     await recarregar('Publicado!');
    } catch (err) {
-     $("#postNotice").innerHTML = `<div class="notice">${esc(err.message === 'Failed to fetch' ? 'Não foi possível falar com o servidor. O backend está rodando?' : err.message)}</div>`;
+     $("#postNotice").innerHTML = `<div class="notice">${esc(err.message)}</div>`;
    }
  };
 }
@@ -248,7 +365,7 @@ function gamePage(){
  + `<div class="detail-grid fuse-bottom"><section class="panel"><div class="panel-head"><h2>Sobre o protótipo</h2><span class="status purple">EM VALIDAÇÃO</span></div><p class="fuse-text">O objetivo desta versão é validar se a jogabilidade central é <b>divertida, fluida e rejogável</b>, sem se preocupar com os gráficos finais. Teste, jogue com amigos e conte o que achou.</p></section><aside class="panel"><div class="panel-head"><h2>Pronto para jogar?</h2></div><p class="fuse-text">A página do jogo no itch.io tem tudo para você começar.</p><div class="fuse-action">${itch('Acessar no itch.io ↗')}</div></aside></div>`;
 }
 
-const renderers={home,championships:championshipsPage,"championship-detail":championshipDetail,teams:teamsPage,"team-detail":teamDetail,players:playersPage,matches:matchesPage,community:communityPage,login:()=>loginPage(false),signup:()=>loginPage(true),about:aboutPage,game:gamePage};
+const renderers={home,championships:championshipsPage,"championship-detail":championshipDetail,teams:teamsPage,"team-detail":teamDetail,players:playersPage,matches:matchesPage,community:communityPage,login:()=>loginPage(false),signup:()=>loginPage(true),about:aboutPage,game:gamePage,profile:window.profilePage,admin:window.adminPage};
 
 (async function init() {
   await syncBackendData();
