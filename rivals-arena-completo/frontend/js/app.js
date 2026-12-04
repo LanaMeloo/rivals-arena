@@ -148,11 +148,12 @@ function nav() {
           </a>
         `).join("")}
       </nav>
+            ${session?.profile ? '' : `
       <div class="side-promo">
         <strong>ENTRE NA ARENA.</strong>
         <p>Encontre sua equipe, dispute campeonatos e conquiste seu lugar.</p>
         <a class="btn btn-primary" href="cadastro.html">Criar meu perfil ↗</a>
-      </div>
+      </div>`}
     </aside>
 
     <main class="main">
